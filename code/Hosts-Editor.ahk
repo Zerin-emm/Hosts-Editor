@@ -1,229 +1,232 @@
 #Requires AutoHotkey v2.0
 #SingleInstance Off
 #NoTrayIcon
-;@Ahk2Exe-SetName        File Split/Merge Tool
+;@Ahk2Exe-SetName        Hosts Editor
 ;@Ahk2Exe-SetVersion     1.0.0
 ;@Ahk2Exe-SetCompanyName Zerin
 ;@Ahk2Exe-SetCopyright   Copyright © 2026 Zerin
-;@Ahk2Exe-SetDescription 文件拆分合并工具
+;@Ahk2Exe-SetDescription Hosts 文件编辑器
 ;@Ahk2Exe-SetLanguage    0x0804
 
-DllCall("SetProcessDPIAware")
-
-global TargetFile := ""
-global SizeValue := 100
-global SizeUnit := "MB"
-global StatusText := "就绪"
-global LastSplitFile := ""
-
-mainGui := Gui()
-mainGui.Title := "File Split/Merge Tool"
-mainGui.BackColor := "0xF0F0F0"
-
-mainGui.SetFont("s16", "Microsoft YaHei")
-mainGui.Add("Text", "x15 y10 w460 ", "文件拆分合并工具-enc")
-
-mainGui.SetFont("s13", "Microsoft YaHei")
-mainGui.Add("Text", "x15 y50 w100 h25", "目标文件:")
-mainGui.SetFont("s12", "Microsoft YaHei")
-TargetFileEdit := mainGui.Add("Edit", "x95 y50 w350 h25")
-mainGui.SetFont("s13", "Microsoft YaHei")
-BrowseButton := mainGui.Add("Button", "x450 y50 w50 h25 Center", "浏览")
-
-mainGui.Add("Text", "x15 y100 w485 h1 BackgroundC0C0C0")
-mainGui.Add("Text", "x15 y120 w150 h25", "按最大尺寸拆分:")
-SizeValueEdit := mainGui.Add("Edit", "x167 y120 w100 h28 Number", "100")
-mainGui.SetFont("s12", "Microsoft YaHei")
-SizeUnitDDL := mainGui.Add("DDL", "x278 y120 w80 h100", ["KB", "MB", "GB"])
-SizeUnitDDL.Choose(2)
-SizeUnitDDL.Choose(2)
-mainGui.SetFont("s13", "Microsoft YaHei")
-SplitButton := mainGui.Add("Button", "x15 y170 w100 h30 Center", "拆分文件")
-MergeButton := mainGui.Add("Button", "x137 y170 w100 h30 Center", "合并文件")
-
-mainGui.Add("Text", "x15 y220 w60 h25", "状态:")
-StatusLabel := mainGui.Add("Text", "x61 y220 w600 h25", "就绪")
-
-mainGui.Add("Text", "x15 y260 w450 h25", "提示: 点击浏览选择 .1.enc 后缀文件以合并文件")
-
-webLink := MainGui.Add("Text", "x435 y260 w80 h25 cBlue", "GitHub")
-webLink.OnEvent("Click", (*) => Run("https://github.com/Zerin-emm/FileSplitMergeTool"))
-BrowseButton.OnEvent("Click", BrowseFile)
-SplitButton.OnEvent("Click", SplitFile)
-MergeButton.OnEvent("Click", MergeFile)
-
-mainGui.Show("w520 h300")
-
-BrowseFile(*) {
-    global TargetFile, TargetFileEdit, StatusLabel
-    selectedFile := FileSelect(1, , "选择文件", "所有文件 (*.*)")
-    if (selectedFile != "") {
-        TargetFile := selectedFile
-        TargetFileEdit.Value := TargetFile
-        SplitPath TargetFile, &fileName
-        StatusLabel.Value := "已选择文件: " . fileName
-    }
+; 检查是否以管理员权限运行
+if (!A_IsAdmin) {
+    ; 重新以管理员权限运行
+    RunWait "*RunAs " A_ScriptFullPath
+    ExitApp
 }
 
-OpenOutputFolder(*) {
-    global TargetFile, LastSplitFile, StatusLabel
+; 全局变量
+global hostsFile := "C:\Windows\System32\drivers\etc\hosts"
+global lastHostsSize := 0
+global addGuiOpened := false
+global hasUnsavedChanges := false
+
+; 创建GUI窗口
+MyGui := Gui(, "Hosts Editor")
+MyGui.SetFont("s14", "Microsoft YaHei")
+myGui.Add("Text", "x10 y10 w460 h25", "Hosts 文件编辑器")
+MyGui.SetFont("s12", "Microsoft YaHei")
+MyGui.Add("Text", "x10 y42 w60 h20", "状态:")
+statusText := MyGui.Add("Text", "x55 y42 w120 h20", "就绪")
+MyGui.Add("Text", "x200 y42 w60 h20", "版本:")
+MyGui.Add("Text", "x245 y42 w120 h20", "V1.0.0")
+MyGui.Add("Text", "x325 y42 w60 h20", "GitHub:")
+webLink := MyGui.Add("Text", "x392 y42 w80 h20 cBlue", "网页链接")
+webLink.OnEvent("Click", (*) => Run("https://github.com/Zerin-emm/Hosts-Editor"))
+MyGui.Add("Text", "x10 y70 w60 h20", "内容:")
+
+MyGui.SetFont("s11", "Microsoft YaHei")
+; Hosts 内容控件（使用 Edit 控件，支持编辑，背景色为 247,247,247）
+hostsContent := MyGui.Add("Edit", "x10 y99 w440 h200 Multi VScroll Background0xFDFDFD")
+; 监听内容变化事件
+hostsContent.OnEvent("Change", OnHostsChange)
+
+OnHostsChange(*) {
+    global hasUnsavedChanges
+    hasUnsavedChanges := true
+}
+
+; 功能按钮
+MyGui.Add("Button", "x460 y99 w100 h50", "IP映射").OnEvent("Click", AddHost)
+MyGui.Add("Button", "x460 y174 w100 h50", "刷新显示").OnEvent("Click", RefreshDisplay)
+MyGui.Add("Button", "x460 y249 w100 h50", "保存更改").OnEvent("Click", SaveHosts)
+
+; 窗口显示后，设置定时器
+; 1. 50ms 后清除选择状态
+SetTimer(ClearSelection, 50)
+
+; 显示窗口（适配控件尺寸）
+MyGui.Show("w570 h310")
+
+; 读取初始 hosts 文件内容
+ReadHostsFile()
+
+; 清除选择状态的函数
+ClearSelection() {
+    global hostsContent
+    hostsContent.SelStart := StrLen(hostsContent.Value)
+    hostsContent.SelLength := 0
+    SetTimer(ClearSelection, 0) ; 停止定时器
+}
+
+; 读取 hosts 文件的函数
+ReadHostsFile() {
+    global hostsFile, hostsContent
     
-    targetPath := (LastSplitFile != "" && FileExist(LastSplitFile)) ? LastSplitFile : TargetFile
-    
-    if (targetPath = "" || !FileExist(targetPath)) {
-        MsgBox("请先拆分或选择一个文件", "错误", "OK Iconx")
-        StatusLabel.Value := "错误: 请先拆分或选择一个文件"
+    ; 检查文件是否存在
+    if (!FileExist(hostsFile)) {
         return
     }
+    
+    ; 读取整个文件内容
+    try {
+        hostsContentValue := FileRead(hostsFile, "UTF-8")
+    } catch {
+        return
+    }
+    
+    ; 更新显示
+    hostsContent.Value := hostsContentValue
+    
+    ; 立即清除选择状态
+    hostsContent.SelStart := StrLen(hostsContent.Value)
+    hostsContent.SelLength := 0
+}
+
+; IP映射按钮逻辑
+AddHost(*) {
+    ; 声明为全局变量
+    global addGui, ipInput, hostInput, addGuiOpened, MyGui
+    
+    ; 禁用主窗口
+    MyGui.Opt("-Disabled")
+    MyGui.Opt("+Disabled")
+    addGui := Gui("+Owner" . MyGui.Hwnd . " ", "IP映射")
+    addGui.SetFont("s10", "Microsoft YaHei")
+    addGui.Add("Text", "x20 y20 w80 h20", "IP地址:")
+    ipInput := addGui.Add("Edit", "x100 y20 w200 h20")
+    addGui.Add("Text", "x20 y50 w80 h20", "主机名:")
+    hostInput := addGui.Add("Edit", "x100 y50 w200 h20")
+    addButton := addGui.Add("Button", "x100 y90 w80 h25", "添加")
+    cancelButton := addGui.Add("Button", "x200 y90 w80 h25", "取消")
+    addButton.OnEvent("Click", AddButtonClick)
+    cancelButton.OnEvent("Click", CancelButtonClick)
+    ; 设置弹窗关闭事件
+    addGui.OnEvent("Close", (*) => (addGuiOpened := false, MyGui.Opt("-Disabled"), MyGui.Opt("+AlwaysOnTop -AlwaysOnTop")))
+    ; 标记弹窗已打开
+    addGuiOpened := true
+    addGui.Show("w350 h130")
+}
+
+AddButtonClick(*) {
+    global addGui, ipInput, hostInput, hostsContent, addGuiOpened, hasUnsavedChanges, MyGui
+    ip := ipInput.Value
+    host := hostInput.Value
+    
+    ; 允许 IP 地址和主机名为空
+    currentContent := hostsContent.Value
+    ; 确保当前内容以换行符结尾
+    if (SubStr(currentContent, -1) != "`n" && currentContent != "") {
+        currentContent .= "`n"
+    }
+    newEntry := ip . " " . host . "`n"
+    hostsContent.Value := currentContent . newEntry
+    
+    ; 标记为有未保存的更改
+    hasUnsavedChanges := true
+    
+    ; 自动滚动到底部
+    hostsContent.SelStart := StrLen(hostsContent.Value)
+    hostsContent.SelLength := 0
+    SendMessage(0x0115, 7, 0, hostsContent) ; WM_VSCROLL = 0x0115, SB_BOTTOM = 7
+    
+    addGuiOpened := false
+    addGui.Destroy()
+    MyGui.Opt("-Disabled")
+    MyGui.Opt("+AlwaysOnTop -AlwaysOnTop")
+}
+
+CancelButtonClick(*) {
+    global addGui, addGuiOpened, MyGui
+    addGuiOpened := false
+    addGui.Destroy()
+    MyGui.Opt("-Disabled")
+    MyGui.Opt("+AlwaysOnTop -AlwaysOnTop")
+}
+
+; 刷新显示按钮逻辑
+RefreshDisplay(*) {
+    global hostsFile, hostsContent
+    hostsContent.Value := ""
+    Sleep(100)
+    ; 检查文件是否存在
+    if (!FileExist(hostsFile)) {
+        return
+    }
+    
+    ; 读取整个文件内容
+    try {
+        hostsContentValue := FileRead(hostsFile, "UTF-8")
+    } catch {
+        return
+    }
+    
+    ; 更新显示
+    hostsContent.Value := hostsContentValue
+}
+
+; 保存更改 hosts 文件按钮逻辑
+SaveHosts(*) {
+    global hostsFile, hostsContent, statusText, hasUnsavedChanges
     
     try {
-        Run("explorer.exe /select," . targetPath)
-        MsgBox("已打开输出文件夹", "成功", "OK Iconi")
-        StatusLabel.Value := "已打开输出文件夹"
-    } catch Error as err {
-        StatusLabel.Value := "错误: " . err.Message
+        ; 写入文件
+        FileDelete(hostsFile)
+        FileAppend(hostsContent.Value, hostsFile, "UTF-8")
+        RefreshDisplay()
+        ; 标记为已保存
+        hasUnsavedChanges := false
+        
+        ; 更新状态
+        statusText.Value := "保存更改成功"
+        Sleep(500)
+        statusText.Value := "就绪"
+    } catch as e {
+        statusText.Value := "保存更改失败"
+        Sleep(500)
+        statusText.Value := "就绪"
+        DllCall("user32\MessageBox", "Ptr", MyGui.Hwnd, "Str", "保存更改失败`n`n错误信息: " . e.Message, "Str", "错误", "UInt", 0x10)
     }
 }
 
-SplitFile(*) {
-    global TargetFile, SizeValueEdit, SizeUnitDDL, StatusLabel, LastSplitFile
-
-    if (TargetFile = "" || !FileExist(TargetFile)) {
-        MsgBox("请先选择一个有效的文件", "错误", "OK Iconx")
-        StatusLabel.Value := "错误: 请先选择一个有效的文件"
-        return
-    }
-
-    SizeValue := SizeValueEdit.Value
-    SizeUnit := SizeUnitDDL.Text
-
-    if (SizeValue = "" || SizeValue <= 0) {
-        MsgBox("文件大小必须大于0", "错误", "OK Iconx")
-        StatusLabel.Value := "错误: 文件大小必须大于0"
-        return
-    }
-
-    StatusLabel.Value := "正在拆分文件..."
-    SplitPath TargetFile, &fileName, &fileDir, &fileExt, &fileNameNoExt
-
-    chunkSize := GetChunkSize(SizeValue, SizeUnit)
-    fileSize := FileGetSize(TargetFile)
-
-    if (chunkSize >= fileSize) {
-        MsgBox("拆分大小大于等于原文件大小", "错误", "OK Iconx")
-        StatusLabel.Value := "错误: 拆分大小大于等于原文件大小"
-        return
-    }
-
-    try {
-        inputFile := FileOpen(TargetFile, "r-d")
-        partIndex := 1
-
-        while (!inputFile.AtEOF) {
-            chunkData := Buffer(chunkSize)
-            bytesRead := inputFile.RawRead(chunkData, chunkSize)
-            if (bytesRead = 0)
-                break
-
-            outputPath := fileDir . "\" . fileName . "." . partIndex . ".enc"
-            outputFile := FileOpen(outputPath, "w-d")
-            outputFile.RawWrite(chunkData, bytesRead)
-            outputFile.Close()
-
-            partIndex++
-        }
-
-        inputFile.Close()
-        LastSplitFile := fileDir . "\" . fileName . ".1.enc"
-        StatusLabel.Value := "成功拆分为 " . (partIndex - 1) . " 个文件"
-        MsgBox("拆分完成", "成功", "OK Iconi")
-        Sleep 200
-        Run("explorer.exe /select," . LastSplitFile)
-    } catch Error as err {
-        StatusLabel.Value := "错误: " . err.Message
-    }
-}
-
-MergeFile(*) {
-    global TargetFile, StatusLabel
-
-    if (TargetFile = "" || !FileExist(TargetFile)) {
-        MsgBox("请先选择一个有效的文件", "错误", "OK Iconx")
-        StatusLabel.Value := "错误: 请先选择一个有效的文件"
-        return
-    }
-
-    if (!InStr(TargetFile, ".1.enc")) {
-        MsgBox("请选择 .1.enc 文件进行合并", "错误", "OK Iconx")
-        StatusLabel.Value := "错误: 请选择 .1.enc 文件进行合并"
-        return
-    }
-
-    StatusLabel.Value := "正在合并文件..."
-    SplitPath TargetFile, &fileName, &fileDir
-
-    originalFileName := StrReplace(fileName, ".1.enc", "")
+SaveHostsSilently() {
+    global hostsFile, hostsContent, hasUnsavedChanges
     
-    outputPath := fileDir . "\" . originalFileName
-
-    if (FileExist(outputPath)) {
-        dotPos := InStr(originalFileName, ".", , -1)
-        if (dotPos > 0) {
-            nameWithoutExt := SubStr(originalFileName, 1, dotPos - 1)
-            ext := SubStr(originalFileName, dotPos)
-            outputPath := fileDir . "\" . nameWithoutExt . "_merged" . ext
-        } else {
-            outputPath := fileDir . "\" . originalFileName . "_merged"
-        }
-    }
-
     try {
-        outputFile := FileOpen(outputPath, "w-d")
-        partCount := 0
-
-        Loop {
-            partPath := fileDir . "\" . originalFileName . "." . A_Index . ".enc"
-            if (!FileExist(partPath))
-                break
-
-            partFile := FileOpen(partPath, "r-d")
-            partFileSize := FileGetSize(partPath)
-            partData := Buffer(partFileSize)
-            bytesRead := partFile.RawRead(partData, partFileSize)
-            partFile.Close()
-
-            outputFile.RawWrite(partData, bytesRead)
-            partCount++
-        }
-
-        outputFile.Close()
-
-        if (partCount < 2) {
-            FileDelete(outputPath)
-            MsgBox("未找到足够的拆分文件", "错误", "OK Iconx")
-            StatusLabel.Value := "错误: 未找到足够的拆分文件"
-        } else {
-            SplitPath outputPath, &mergedFileName
-            StatusLabel.Value := "成功合并为 " . mergedFileName
-            MsgBox("合并完成", "成功", "OK Iconi")
-            Sleep 200
-            Run("explorer.exe /select," . outputPath)
-        }
-    } catch Error as err {
-        StatusLabel.Value := "错误: " . err.Message
+        FileDelete(hostsFile)
+        FileAppend(hostsContent.Value, hostsFile, "UTF-8")
+        hasUnsavedChanges := false
+    } catch {
     }
 }
 
-GetChunkSize(value, unit) {
-    value := Integer(value)
-    switch unit {
-        case "KB":
-            return value * 1024
-        case "MB":
-            return value * 1024 * 1024
-        case "GB":
-            return value * 1024 * 1024 * 1024
-        default:
-            return value * 1024 * 1024
+; 关闭窗口退出程序
+MyGui.OnEvent("Close", CloseGui)
+
+CloseGui(*) {
+    global hasUnsavedChanges
+    
+    ; 检查是否有未保存的更改
+    if (hasUnsavedChanges) {
+        result := DllCall("user32\MessageBox", "Ptr", MyGui.Hwnd, "Str", "有未保存的更改，是否保存？", "Str", "确认退出", "UInt", 0x44)
+        
+        if (result = 6) {
+            SaveHostsSilently()
+            ExitApp()
+        } else if (result = 7) {
+            ExitApp()
+        }
+    } else {
+        ExitApp()
     }
 }
